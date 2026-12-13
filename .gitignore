@@ -36,3 +36,10 @@ build/
 
 ### Mac OS ###
 .DS_Store
+
+### Project ###
+node_modules/
+dist/
+.env
+.env.local
+*.pem
