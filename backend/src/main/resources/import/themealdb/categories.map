@@ -1,0 +1,23 @@
+# TheMealDB category -> what it means for us. Each target is  kind:code
+#   protein:<code>  main protein (see lookup_values, category "protein")
+#   diet:<code>     diet label (see lookup_values, category "diet")
+#   tag:<code>      a free-form tag (created if it does not exist yet)
+# A category with no targets (Miscellaneous) is recognised but adds nothing.
+#
+# Note: Vegetarian / Vegan are labels the SOURCE gives a recipe. They are not verified
+# against the ingredients, so treat them as "declared", not "checked".
+
+Beef          = protein:beef
+Chicken       = protein:chicken
+Lamb          = protein:lamb
+Pork          = protein:pork
+Goat          = protein:goat
+Seafood       = protein:seafood
+Vegetarian    = diet:vegetarian
+Vegan         = diet:vegan, diet:vegetarian
+Dessert       = tag:dessert
+Breakfast     = tag:breakfast
+Starter       = tag:starter
+Side          = tag:side-dish
+Pasta         = tag:pasta
+Miscellaneous =
