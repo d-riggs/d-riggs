@@ -1,0 +1,11 @@
+{
+  "identities": [
+    {
+      "name": "dev",
+      "credentials": [
+        { "accessKey": "recipes", "secretKey": "recipes-secret" }
+      ],
+      "actions": ["Admin", "Read", "Write", "List", "Tagging"]
+    }
+  ]
+}

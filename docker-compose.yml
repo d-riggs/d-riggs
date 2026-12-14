@@ -1,0 +1,61 @@
+# Local development infrastructure. Run the backend and frontend on your machine.
+#   docker compose up -d
+# Images are pinned to specific versions so everyone gets the same setup; bump
+# them deliberately. Credentials here are for local dev only. All ports bind to localhost so they are
+# not reachable from other machines on your network.
+
+services:
+  postgres:
+    image: pgvector/pgvector:pg17
+    environment:
+      POSTGRES_DB: recipes
+      POSTGRES_USER: recipes
+      POSTGRES_PASSWORD: recipes
+    ports:
+      - "127.0.0.1:5432:5432"
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U recipes -d recipes"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  rabbitmq:
+    image: rabbitmq:4-management
+    environment:
+      RABBITMQ_DEFAULT_USER: recipes
+      RABBITMQ_DEFAULT_PASS: recipes
+    ports:
+      - "127.0.0.1:5672:5672"     # AMQP
+      - "127.0.0.1:15672:15672"   # management UI
+    volumes:
+      - rabbitmq-data:/var/lib/rabbitmq
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  # S3-compatible object storage (stands in for S3). SeaweedFS in single-container
+  # mode; credentials come from dev/seaweedfs-s3.json. Path-style S3 on :8333.
+  seaweedfs:
+    image: chrislusf/seaweedfs:4.56
+    command: server -dir=/data -s3 -s3.config=/etc/seaweedfs/s3.json
+    ports:
+      - "127.0.0.1:8333:8333"   # S3 API
+    volumes:
+      - seaweedfs-data:/data
+      - ./dev/seaweedfs-s3.json:/etc/seaweedfs/s3.json:ro
+
+  # Catches outgoing email in a local inbox (stands in for SES).
+  mailpit:
+    image: axllent/mailpit:v1.34.1
+    ports:
+      - "127.0.0.1:1025:1025"     # SMTP
+      - "127.0.0.1:8025:8025"     # web UI
+
+volumes:
+  postgres-data:
+  rabbitmq-data:
+  seaweedfs-data:

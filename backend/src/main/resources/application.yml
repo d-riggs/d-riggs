@@ -1,0 +1,20 @@
+spring:
+  application:
+    name: recipe-backend
+  datasource:
+    url: ${DB_URL:jdbc:postgresql://localhost:5432/recipes}
+    username: ${DB_USER:recipes}
+    password: ${DB_PASSWORD:recipes}
+  jpa:
+    open-in-view: false
+    hibernate:
+      # Flyway owns the schema; Hibernate only checks that it matches.
+      ddl-auto: validate
+  flyway:
+    enabled: true
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info
