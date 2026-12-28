@@ -49,12 +49,38 @@ Repo layout: `backend/` (Maven project), `docs/`, `dev/` (local-dev config), `do
 
 Legal note (not legal advice): ingredient lists and basic steps are generally not copyrightable; prose, photos and compiled databases are. Many sites forbid scraping in their ToS. **No bulk scraping.**
 
-1. **TheMealDB**: one-off import into our own DB (not a runtime dependency). Map its "area" values onto our cuisine codes (including broader regions, e.g. Moroccan -> moroccan + mediterranean + african) with an explicit mapping table in the importer; "Unknown" areas get no cuisine. Idempotent via `source='THEMEALDB'` + `source_id`. Map `strIngredient1..20` / `strMeasure1..20` into normalized rows. Check their terms and attribution requirements before making the site public.
+1. **TheMealDB**: one-off import into our own DB (not a runtime dependency). Map its "area" values onto our cuisine codes (including broader regions, e.g. Moroccan -> moroccan + mediterranean + african) with an explicit mapping table in the importer; "Unknown" areas get no cuisine. Idempotent via `source='THEMEALDB'` + `source_id`. Map `strIngredient1..20` / `strMeasure1..20` into normalized rows. See **TheMealDB terms** below before making the site public.
 2. **AI-generated recipes**: structured output against the same schema, re-runnable script. `source = AI_GENERATED`. Visible **"AI-generated demo recipe, not tested"** badge plus a disclaimer on the detail page. Review for food-safety problems (e.g. poultry temperatures).
 3. **User-submitted recipes**: the long-term source.
 4. **Schema.org JSON-LD URL import** into a user's private collection, storing link and attribution. Not for public republishing.
 
 `recipes.source` enum: `USER`, `THEMEALDB`, `AI_GENERATED`.
+
+### 4a. TheMealDB terms (read 2026-12-13; not legal advice; summarized from their pages, terms last updated 01/07/2025)
+
+- **Allowed:** "You can scrape, copy and modify any content returned from the API, as long as you use the official end points. Please do not scrape our website." So a one-time import through the API is fine; scraping the website is not.
+- **Free key `1`** is for "development of your app or for educational use". You "must become a supporter if releasing publicly on an appstore." Their `AGENTS.md` says public/production services "should obtain the appropriate production or Premium access". Premium is **$10 lifetime**, one-off. The pages do not clearly say whether a public *website* needs it; treat a public launch as needing premium or written OK.
+- **Attribution (required):** mention TheMealDB as the source of the data, link back where appropriate, do not remove copyright/trademark notices. Suggested text: "Recipe data and imagery: TheMealDB (https://www.themealdb.com/)". Show it on every imported recipe page and in the footer.
+- **Per-item metadata to keep:** most artwork is user-created; items may carry `strCreativeCommonsConfirmed`. Store it (and the original `strSource` / image source fields) when importing instead of discarding. Needs a `V3` migration (V1/V2 are frozen).
+- **Not addressed by their pages:** ads, charging users (our premium ad-free tier), image hotlinking vs copying images to our own storage, numeric rate limits, bulk-download limits. Do not assume these are permitted. Reselling the *API* is prohibited; we are not doing that.
+- **Free key limits:** full-database listing is limited to 100 items for non-supporters; the importer should page through the free search endpoints instead (e.g. by first letter) and report how many recipes it actually got.
+- **Decision (importer):** image URLs are stored as given (hotlinked from TheMealDB), not copied into our own storage, because their pages do not say whether copying images is allowed. `source_url` is always the TheMealDB page for attribution; `original_url` is the recipe's own website.
+- **Operator:** TheDataDB Ltd; contact thedatadb@gmail.com (on their API page). DMCA requests are honoured within 24h, so keep a way to remove a recipe by `source_id`.
+
+### 4b. The importer (built)
+
+- **Run it:** `cd backend && mvn -q package -DskipTests && java -jar target/recipe-backend-0.0.1-SNAPSHOT.jar --import.source=themealdb --spring.main.web-application-type=none`. It does nothing unless `--import.source` is given, and exits with code 1 if any recipe failed. Needs the Compose Postgres running (`docker compose up -d`).
+- **Shape:** one adapter per source (`RecipeSource`) converts that source's data into a common `SourceRecipe`; a shared pipeline (`RecipeImportService`) writes it. Adding a source = one adapter class + its mapping files + (for a new `recipes.source` value) a migration to widen the CHECK constraint. Code: `backend/src/main/java/com/douglas/riggs/importer/`.
+- **Re-runnable:** a recipe is identified by `(source, source_id)`. A re-run updates instead of duplicating, keeps slugs stable, and replaces only what the importer owns (ingredients, tags, cuisines, proteins). It never removes diet or allergen links added elsewhere. `updated_at` changes on every re-run.
+- **Each recipe is its own transaction**, so one bad recipe is reported and rolled back without stopping the rest.
+- **Completeness:** TheMealDB's free key can't list everything, so it searches by first letter, then cross-checks the per-category lists and fetches any meal the letter search missed (it found 790 by letter; 793 exist).
+- **Mappings** live in plain files you can edit: `backend/src/main/resources/import/themealdb/countries.map` (country -> cuisine codes, including regions) and `categories.map` (category -> protein / diet / tag). Cuisine comes from `strCountry` (always present); `strArea` is patchy. Anything unmapped is listed in the report.
+- **Ingredients:** names are normalized ("free-range egg, beaten" becomes "Free-range egg" + note "beaten"). A singular/plural variant is reused only if it already exists, and merges are listed in the report (a few are debatable, e.g. "Clove" / "Cloves" can mean garlic or the spice). Imported ingredients are `APPROVED` with unknown gluten/allergen data (NULL).
+- **Measures:** parsed into `quantity` + canonical `unit` where possible ("1 1/2 cups" = 1.5 cup; "Pinch" = 1 pinch). The original text is always kept. Texts like "to taste" or "juice of 1" stay unparsed (about 7% of lines).
+- **First real run (2026-12-13):** 793 recipes, 939 ingredients, 8,179 ingredient lines, 84 tags, 0 failures, nothing unmapped; a second run changed nothing.
+- **Known limits:** diets come only from the source's own categories (Vegetarian / Vegan = declared, not verified); no allergens or nutrition yet (needs ingredient data); no servings or timings (the source has none).
+- **Tests:** unit tests (measure parser, ingredient names, slugs, mapper) plus an integration test that runs the real pipeline and migrations on a real PostgreSQL 17 via Testcontainers. With Colima, run tests with `DOCKER_HOST=unix://$HOME/.colima/default/docker.sock TESTCONTAINERS_DOCKER_SOCKET_OVERRIDE=/var/run/docker.sock mvn test`.
+- **Migrations V1 to V3 are applied to the local Docker database and are frozen.** Further changes go in V4+, or `docker compose down -v` to reset local data.
 
 ## 5. Tags, diets, allergens, nutrition
 
@@ -129,8 +155,8 @@ Design:
 
 ## 12. Build order
 
-1. Scaffold: pom moved to `backend/`, Java 21, Docker Compose, Flyway baseline migration (including vocabularies).
-2. TheMealDB import, public read endpoints, React browse pages.
+1. Scaffold: pom moved to `backend/`, Java 21, Docker Compose, Flyway baseline migration (including vocabularies). (**done and verified**)
+2. TheMealDB import (**done**), public read endpoints, React browse pages.
 3. **First AWS deploy** (lean), budget alarms.
 4. `AdSlot` component + toggle (cheap, visible early).
 5. Auth (email/password, Google, TOTP), then premium subscriptions via Stripe test mode (ad-free).
@@ -146,5 +172,5 @@ Design:
 - "Rations" = macro ratios?
 - Comments: flat or threaded.
 - LLM provider for query parsing / embeddings (Claude API for parsing; an embedding model is needed separately).
-- TheMealDB licensing and attribution check before public launch.
+- TheMealDB: decide before public launch whether to buy premium ($10 lifetime) and/or email the operator for written clarification (see section 4a).
 - Whether SMS is in scope at all.
