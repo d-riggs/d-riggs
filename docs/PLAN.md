@@ -82,6 +82,25 @@ Legal note (not legal advice): ingredient lists and basic steps are generally no
 - **Tests:** unit tests (measure parser, ingredient names, slugs, mapper) plus an integration test that runs the real pipeline and migrations on a real PostgreSQL 17 via Testcontainers. With Colima, run tests with `DOCKER_HOST=unix://$HOME/.colima/default/docker.sock TESTCONTAINERS_DOCKER_SOCKET_OVERRIDE=/var/run/docker.sock mvn test`.
 - **Migrations V1 to V3 are applied to the local Docker database and are frozen.** Further changes go in V4+, or `docker compose down -v` to reset local data.
 
+### 4c. Public read API and view tracking (built)
+
+- **Endpoints (no login):** `GET /api/recipes` (newest first, keyset pagination via `nextCursor`; filters `cuisine`, `protein`, `diet`, `tag`; cuisine/protein/tag match any, diet matches all), `GET /api/recipes/{slug}`, `GET /api/lookups` (filter options with counts), `GET /api/popular-recipes?window=today|week|month|year|all`, `POST /api/recipes/{slug}/views`.
+- **Reads use `JdbcClient` and plain SQL**, not JPA. JPA entities will be added later only for write features (bookmarks, collections, user recipes). Only PUBLIC recipes and APPROVED lookup values are ever returned.
+- **Allergens:** an empty list means "nothing recorded", never "allergen-free". The UI must say so.
+- **Views:** the page calls the POST once when a recipe opens. Views go into an in-memory buffer; a job flushes every 10 seconds (and on shutdown) with an upsert into `recipe_daily_views` plus `recipes.view_count`, in one transaction. A failed flush puts the counts back and retries. Bots (by User-Agent) and repeat views from the same IP for the same recipe within 30 minutes are not counted. Days are UTC.
+- **Popular:** sums `recipe_daily_views` over the window (today = 1 day, week = 7, month = 30, year = 365, including today); `all` uses `view_count`. AI-generated and private recipes are excluded. Recipes with no views in the window are not listed.
+- **Known limits:** the dedupe memory resets on restart and is per instance. Behind a load balancer the client IP must come from the forwarded header (configure `server.forward-headers-strategy` when deploying), or every visitor looks like the balancer. Author's own views are not excluded yet (needs auth). No caching of popular lists yet; add a short cache if load requires.
+
+### 4d. Frontend (built, first version)
+
+- **Stack:** React 19, TypeScript, Vite, React Router, TanStack Query (data fetching and caching). Tested with Vitest and Testing Library. Needs Node 22.12 or newer (Vite 8 / Vitest 5).
+- **Run it:** start the backend (`java -jar backend/target/recipe-backend-*.jar`, or `mvn spring-boot:run` in `backend/`), then `cd frontend && npm install && npm run dev` and open http://localhost:5173. Vite forwards `/api` to `localhost:8080`, so there is no CORS setup. `npm test` runs the tests, `npm run build` makes the static files in `frontend/dist`.
+- **Pages:** home (popular this week + newest), browse (diet / protein / cuisine filters kept in the URL so views can be shared, "Load more" using the backend cursor), recipe detail (ingredients, method, attribution, video, original link).
+- **Safety rules built into the UI:** the allergen notice always appears and an empty list reads "No allergen information recorded", never "allergen-free"; AI-generated recipes get a badge on cards and a disclaimer on the page; TheMealDB credit and link show on every imported recipe.
+- **Views:** the detail page calls `POST /api/recipes/{slug}/views` once on open; a failure there is ignored.
+- **Not built yet:** search box (natural-language search is a later step), ad slot, login, bookmarks. Deployment will serve `frontend/dist` as static files; production needs `/api` routed to the backend (reverse proxy or CDN rule).
+- **Optional second client:** an Angular client against the same API was discussed. Build it only after the React one is complete, and keep it small (browse, search, detail).
+
 ## 5. Tags, diets, allergens, nutrition
 
 - **Free-form tags**: `tags`, `recipe_tags`.
@@ -153,11 +172,26 @@ Design:
 - Set an **AWS Budgets** alarm ($20 / $50) before deploying anything. Credits for new accounts are roughly $100-200 (check the billing page).
 - Open: Terraform vs CDK; ECS Fargate vs App Runner.
 
+### 11a. Designing for more than one app (decided 2026-12-28)
+
+The goal is to be able to add a second, fully separate app later (another web app, or the backend for a mobile app) on the same AWS account, cluster and database server, without redoing the first deploy. Nothing here is built yet; it shapes how we write the Terraform in step 3.
+
+- **Terraform in two parts.**
+  - **Shared base** (written once): network, ECS cluster, ALB with a wildcard HTTPS certificate, the RDS instance, budget alarms.
+  - **Per-app module** (called once per app): ECS service and task, ALB routing rule by hostname, its own database and database user on the shared instance, its own S3 bucket and CloudFront distribution, its own secrets.
+  Adding an app should then be one more module call.
+- **Separate databases, not shared tables.** Each app gets its own database and user on the one instance, and runs its own Flyway migrations. Separate user tables per app: no single sign-on across apps (that would be a much bigger job).
+- **Everything deployment-specific comes from environment variables** (database URL and credentials, ports, bucket names, hostnames, secrets). The local defaults in `application.yml` are for development only.
+- **Keep connection pools small** (a small RDS instance has a limited number of connections shared by every app).
+- **Local development:** make ports configurable, or give each app different ports, so two apps can run together. One Compose stack can serve both; use a separate RabbitMQ virtual host per app and create a second database with an init script.
+- **Cost:** the ALB and the database instance are the biggest fixed costs and are shared, so a second app adds mainly another Fargate task plus a little S3 and CloudFront. One app's heavy queries can slow the other, which is acceptable at portfolio traffic. Re-check prices before relying on any number.
+- **Mobile app (if built later) is a separate project**, with its own backend as one more service on this shared base. It needs its own versioned API (`/api/v1`, because installed apps do not update when you deploy), token login with refresh tokens, push notifications (Firebase and Apple's service, usually via SNS) if wanted, and app-store or test-channel builds (Apple $99/year, Google $25 once; not needed for a demo). This recipe app does **not** need API versioning, because no mobile client will use it.
+
 ## 12. Build order
 
 1. Scaffold: pom moved to `backend/`, Java 21, Docker Compose, Flyway baseline migration (including vocabularies). (**done and verified**)
-2. TheMealDB import (**done**), public read endpoints, React browse pages.
-3. **First AWS deploy** (lean), budget alarms.
+2. TheMealDB import (**done**), public read endpoints and view tracking (**done**), React browse pages (**done**, first version).
+3. **First AWS deploy** (lean), budget alarms. Write the Terraform as a shared base plus a per-app module (section 11a).
 4. `AdSlot` component + toggle (cheap, visible early).
 5. Auth (email/password, Google, TOTP), then premium subscriptions via Stripe test mode (ad-free).
 6. Bookmarks, collections, recipe creation, image upload.
@@ -174,3 +208,22 @@ Design:
 - LLM provider for query parsing / embeddings (Claude API for parsing; an embedding model is needed separately).
 - TheMealDB: decide before public launch whether to buy premium ($10 lifetime) and/or email the operator for written clarification (see section 4a).
 - Whether SMS is in scope at all.
+
+## 14. Future separate project: trip planner (idea, added 2026-12-28)
+
+**Not part of the recipe app.** A separate project, built later on the shared AWS base (section 11a), as its own repo, its own backend service and its own database on the shared instance.
+
+**The idea (the user's words, tidied):** a trip planning site/app that works like a calendar. The user plans out a trip day by day, and the plan is then shown in a clear, easy-to-read way. The user could not find a free app that does this.
+
+**Core (the easy part):** trips, days, and itinerary items (flight, hotel, activity, meal, note) with a title, start and end time, place and notes. A calendar view to build the plan, and a clean read-only "trip view" to look at it.
+
+**Things that look small but are the real work (decide before starting):**
+- **Time zones.** A flight leaves one zone and lands in another, and a day's items can span zones. Store each item's time with its zone (or as a UTC instant plus a zone name), not as bare local times.
+- **Sharing and display.** A read-only link, a printable page or PDF, and an `.ics` export so the plan can be added to a phone calendar.
+- **Phone use.** The plan is mostly read while travelling with poor signal, so it needs to work offline (an installable web app / PWA is the cheapest route; a native mobile app would be a further step, see section 11a).
+- **Maps and places.** Showing places on a map and looking up addresses. Google Maps charges beyond a free allowance; OpenStreetMap-based options are free but less polished. Choose early because it affects the data model (store coordinates and place IDs).
+- **Collaboration.** Several people editing one trip is much harder than one person planning. Start single-user, with sharing read-only.
+- **Accounts.** Needed if plans are saved per user. Separate user table from the recipe app (no single sign-on, section 11a).
+
+**Open questions:** single-user first or collaborative from the start? Web only, PWA, or native mobile app? Which map provider? Is a free product with no ads the goal, or is this also a portfolio piece (likely the latter, so a second frontend such as Angular could be a fit here instead of the recipe app)?
+
